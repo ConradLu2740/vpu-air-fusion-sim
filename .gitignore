@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Generated artifacts
+outputs*/
+data_vibravox/
+*.pt
+*.onnx
+
+# OS
+.DS_Store
+Thumbs.db
