@@ -32,8 +32,20 @@ def _safety_blend(
     return air * (1.0 - weight) + estimated * weight
 
 
+def _input_gain(air: np.ndarray, config: SimConfig) -> float:
+    frame = max(1, int(0.02 * config.sample_rate))
+    if len(air) >= frame:
+        frames = air[:len(air) // frame * frame].reshape(-1, frame)
+        rms = np.sqrt(np.mean(frames**2, axis=-1) + 1e-12)
+        level = float(np.quantile(rms, 0.9))
+    else:
+        level = float(np.sqrt(np.mean(air**2) + 1e-12))
+    target = max(config.speech_rms, 1e-8)
+    return float(np.clip(level / target, 1e-3, 1e3))
+
+
 class OnnxFusion:
-    def __init__(self, model_path: Path, config: SimConfig, safety_gain: Optional[float] = None):
+    def __init__(self, model_path: Path, config: SimConfig, safety_gain: Optional[float] = None, normalize_gain: bool = True):
         try:
             import onnxruntime as ort
         except ImportError as error:
@@ -41,12 +53,17 @@ class OnnxFusion:
         self.session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
         self.config = config
         self.safety_gain = safety_gain
+        self.normalize_gain = normalize_gain
 
     def __call__(self, air: np.ndarray, vpu: np.ndarray) -> np.ndarray:
         air = np.asarray(air, dtype=np.float32)
         vpu = np.asarray(vpu, dtype=np.float32)
         if air.ndim != 1 or vpu.ndim != 1 or len(air) != len(vpu):
             raise ValueError("air and vpu must be aligned one-dimensional signals")
+        input_gain = _input_gain(air, self.config) if self.normalize_gain else None
+        if input_gain is not None:
+            air = air / input_gain
+            vpu = vpu / input_gain
         air_spectrum = librosa.stft(
             air, n_fft=self.config.n_fft, hop_length=self.config.hop_length,
             win_length=self.config.frame_length, center=True, pad_mode="reflect",
@@ -64,4 +81,8 @@ class OnnxFusion:
             estimated_spectrum[0], hop_length=self.config.hop_length,
             win_length=self.config.frame_length, length=len(air),
         )
-        return _safety_blend(air, estimated, air_spectrum, vpu_spectrum, self.safety_gain)
+        estimated = np.asarray(estimated).reshape(-1)
+        estimated = _safety_blend(air, estimated, air_spectrum, vpu_spectrum, self.safety_gain)
+        if input_gain is not None:
+            estimated = estimated * input_gain
+        return estimated

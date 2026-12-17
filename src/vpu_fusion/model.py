@@ -30,6 +30,18 @@ def _window(config: SimConfig) -> torch.Tensor:
     return torch.hann_window(config.frame_length)
 
 
+def _input_gain(air: torch.Tensor, config: SimConfig) -> torch.Tensor:
+    frame = max(1, int(0.02 * config.sample_rate))
+    if air.shape[-1] >= frame:
+        frames = air.unfold(-1, frame, frame)
+        rms = torch.sqrt(torch.mean(frames**2, dim=-1) + 1e-12)
+        level = torch.quantile(rms, 0.9)
+    else:
+        level = torch.sqrt(torch.mean(air**2, dim=-1) + 1e-12)
+    target = max(config.speech_rms, 1e-8)
+    return torch.clamp(level / target, min=1e-3, max=1e3)
+
+
 def _stft_torch(x: torch.Tensor, config: SimConfig) -> torch.Tensor:
     return torch.stft(
         x,
@@ -100,6 +112,7 @@ def apply_neural_fusion(
     config: SimConfig,
     device: Optional[torch.device] = None,
     safety_gain: Optional[float] = None,
+    normalize_gain: bool = True,
 ) -> np.ndarray:
     device = device or next(model.parameters()).device
     model.eval()
@@ -107,6 +120,11 @@ def apply_neural_fusion(
     vpu_tensor = None
     if vpu is not None:
         vpu_tensor = torch.from_numpy(np.asarray(vpu, dtype=np.float32)).unsqueeze(0).to(device)
+    input_gain = _input_gain(air_tensor, config) if normalize_gain else None
+    if input_gain is not None:
+        air_tensor = air_tensor / input_gain
+        if vpu_tensor is not None:
+            vpu_tensor = vpu_tensor / input_gain
     air_spectrum = _stft_torch(air_tensor, config)
     vpu_spectrum = _stft_torch(vpu_tensor, config) if vpu_tensor is not None else None
     features = _features(air_spectrum, vpu_spectrum)
@@ -114,6 +132,8 @@ def apply_neural_fusion(
     estimated_spectrum = (air_spectrum.unsqueeze(1) * mask).squeeze(1)
     estimated = _istft_torch(estimated_spectrum, config, len(air))
     estimated = _safety_blend(air_tensor, estimated, air_spectrum, vpu_spectrum, gain=safety_gain)
+    if input_gain is not None:
+        estimated = estimated * input_gain
     return estimated.squeeze(0).cpu().numpy().astype(np.float64)
 
 
@@ -127,6 +147,7 @@ def apply_aec_neural_fusion(
     device: Optional[torch.device] = None,
     safety_gain: Optional[float] = None,
     aec_options: Optional[Dict[str, object]] = None,
+    normalize_gain: bool = True,
 ) -> Dict[str, object]:
     if len(air) != len(far_end) or len(vpu) != len(air):
         raise ValueError("air, vpu, and far_end must have the same length")
@@ -134,6 +155,7 @@ def apply_aec_neural_fusion(
     output = apply_neural_fusion(
         aec_result["output"], vpu, model, config,
         device=device, safety_gain=safety_gain,
+        normalize_gain=normalize_gain,
     )
     return {"output": output, "aec": aec_result}
 
@@ -149,6 +171,7 @@ def apply_neural_fusion_streaming(
     lookahead_ms: float = 500.0,
     history_ms: float = 200.0,
     safety_gain: Optional[float] = None,
+    normalize_gain: bool = True,
 ) -> np.ndarray:
     if chunk_ms <= 0 or lookahead_ms < chunk_ms or history_ms < 0:
         raise ValueError("require chunk_ms > 0, lookahead_ms >= chunk_ms, history_ms >= 0")
@@ -177,6 +200,7 @@ def apply_neural_fusion_streaming(
                 config,
                 device=device,
                 safety_gain=safety_gain,
+                normalize_gain=normalize_gain,
             )
             output[write_pos : write_pos + current] = processed[history : history + current]
             write_pos += current
@@ -196,6 +220,7 @@ def apply_neural_fusion_streaming(
             config,
             device=device,
             safety_gain=safety_gain,
+            normalize_gain=normalize_gain,
         )
         output[write_pos : write_pos + current] = processed[history : history + current]
         write_pos += current

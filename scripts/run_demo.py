@@ -18,6 +18,7 @@ from vpu_fusion.config import SimConfig
 from vpu_fusion.evaluate import evaluate_outputs, print_metrics, print_summary, write_metrics
 from vpu_fusion.model import apply_neural_fusion
 from vpu_fusion.rules import denoise_air_only, rule_fusion
+from vpu_fusion.splits import split_samples_by_voice
 from vpu_fusion.synthesize import generate_dataset, save_sample
 from vpu_fusion.train import train_model
 
@@ -127,26 +128,20 @@ def main() -> None:
         randomize_physics=True,
     )
     utterance_count = len({int(sample["utterance_id"]) for sample in samples})
-    source_hashes = sorted({_source_hash(sample) for sample in samples})
-    validation_count = max(1, len(source_hashes) // 5)
-    test_count = max(1, len(source_hashes) // 5)
-    train_count = len(source_hashes) - validation_count - test_count
-    train_hashes = set(source_hashes[:train_count])
-    validation_hashes = set(source_hashes[train_count : train_count + validation_count])
-    test_hashes = set(source_hashes[train_count + validation_count :])
-    splits = {
-        "train": [sample for sample in samples if _source_hash(sample) in train_hashes],
-        "validation": [sample for sample in samples if _source_hash(sample) in validation_hashes],
-        "test": [sample for sample in samples if _source_hash(sample) in test_hashes],
-    }
-    train_samples = splits["train"]
-    validation_samples = splits["validation"]
-    test_samples = splits["test"]
+    train_samples, validation_samples, test_samples = split_samples_by_voice(samples, seed=args.seed)
+    splits = {"train": train_samples, "validation": validation_samples, "test": test_samples}
     split_hashes = {name: {_source_hash(sample) for sample in subset} for name, subset in splits.items()}
     if split_hashes["train"] & split_hashes["validation"] or split_hashes["train"] & split_hashes["test"]:
         raise RuntimeError("source utterance leakage between train and validation/test")
     if split_hashes["validation"] & split_hashes["test"]:
         raise RuntimeError("source utterance leakage between validation and test")
+    split_voices = {name: sorted({str(sample["source_voice"]) for sample in subset}) for name, subset in splits.items()}
+    if len({sample["source_voice"] for sample in samples}) > 1:
+        if set(split_voices["train"]) & set(split_voices["validation"]) or set(split_voices["train"]) & set(split_voices["test"]):
+            raise RuntimeError("source voice leakage between train and validation/test")
+        if set(split_voices["validation"]) & set(split_voices["test"]):
+            raise RuntimeError("source voice leakage between validation and test")
+    split_method = "deterministic_voice_hash_ranking" if len({sample["source_voice"] for sample in samples}) > 1 else "deterministic_source_hash_ranking"
     _write_inventory(splits, output_dir / "inventory.jsonl")
     for sample in test_samples:
         save_sample(sample, data_dir, config.sample_rate)
@@ -185,6 +180,8 @@ def main() -> None:
             "seed": args.seed,
             "use_vpu": True,
             "best_validation_si_snr": neural_model.best_validation_si_snr,
+            "split_method": split_method,
+            "split_voices": split_voices,
         },
         model_dir / "neural_fusion.pt",
     )
@@ -195,6 +192,8 @@ def main() -> None:
             "seed": args.seed + 1,
             "use_vpu": False,
             "best_validation_si_snr": neural_no_vpu_model.best_validation_si_snr,
+            "split_method": split_method,
+            "split_voices": split_voices,
         },
         model_dir / "neural_no_vpu.pt",
     )
@@ -215,7 +214,8 @@ def main() -> None:
         "seed": args.seed,
         "device": str(device),
         "utterance_count": utterance_count,
-        "split_method": "deterministic_source_hash_ranking",
+        "split_method": split_method,
+        "split_voices": split_voices,
         "noise_realizations": args.noise_realizations,
         "train_samples": len(train_samples),
         "validation_samples": len(validation_samples),

@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import sys
 from dataclasses import asdict
@@ -14,6 +13,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from vpu_fusion.config import SimConfig
 from vpu_fusion.synthesize import generate_dataset
+from vpu_fusion.splits import split_samples_by_voice
 from vpu_fusion.train import train_model
 from vpu_fusion.vibravox import VibravoxDataset
 
@@ -118,12 +118,7 @@ def _pretrain(args, config, device, use_vpu: bool) -> Path:
 
 def _synthetic_splits(config: SimConfig):
     samples = generate_dataset(config, cache_dir=PROJECT_ROOT / "assets", utterance_count=50, noise_realizations=2, randomize_physics=True)
-    hashes = sorted({hashlib.sha256(np.asarray(sample["dry_clean"], dtype=np.float64).tobytes()).hexdigest() for sample in samples})
-    validation_count = len(hashes) // 5
-    test_count = len(hashes) // 5
-    train_count = len(hashes) - validation_count - test_count
-    groups = (set(hashes[:train_count]), set(hashes[train_count : train_count + validation_count]), set(hashes[train_count + validation_count :]))
-    return [[sample for sample in samples if hashlib.sha256(np.asarray(sample["dry_clean"], dtype=np.float64).tobytes()).hexdigest() in group] for group in groups]
+    return split_samples_by_voice(samples, seed=config.seed)
 
 
 def _finetune(args, config, device) -> Path:

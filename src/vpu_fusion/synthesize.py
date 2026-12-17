@@ -246,10 +246,11 @@ def generate_dataset(
                 )
                 params = sample_physics_params(rng) if randomize_physics else _default_physics()
                 air_clean = air_path(clean, config.sample_rate, params, rng)
-                vpu = bone_path(clean, config.sample_rate, params, rng)
+                vpu_clean = bone_path(clean, config.sample_rate, params, rng)
                 base_noise = _base_noise(noise_type, length, config.sample_rate, params, rng)
                 for snr_db in config.snr_levels:
                     noise = apply_global_snr(air_clean, base_noise, snr_db)
+                    vpu_noise = apply_global_snr(vpu_clean, base_noise, snr_db + config.vpu_noise_attenuation_db)
                     name = f"u{utterance_id}_{noise_type}_r{realization_id}_{snr_db:+g}dB"
                     if any(sample["name"] == name for sample in samples):
                         raise ValueError(f"Duplicate sample name: {name}")
@@ -264,7 +265,9 @@ def generate_dataset(
                             "dry_clean": clean.astype(np.float32),
                             "clean": air_clean.astype(np.float32),
                             "air": (air_clean + noise).astype(np.float32),
-                            "vpu": vpu.astype(np.float32),
+                            "vpu": (vpu_clean + vpu_noise).astype(np.float32),
+                            "vpu_clean": vpu_clean.astype(np.float32),
+                            "vpu_noise": vpu_noise.astype(np.float32),
                             "noise": noise.astype(np.float32),
                             "snr_db": float(snr_db),
                             "noise_type": noise_type,
@@ -276,5 +279,5 @@ def generate_dataset(
 
 def save_sample(sample: Dict[str, object], path: Path, sr: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    for key in ("dry_clean", "clean", "air", "vpu", "noise"):
+    for key in ("dry_clean", "clean", "air", "vpu", "vpu_clean", "vpu_noise", "noise"):
         sf.write(path / f"{sample['name']}_{key}.wav", np.asarray(sample[key]), sr)

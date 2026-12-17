@@ -1,6 +1,5 @@
 import argparse
 import csv
-import hashlib
 import json
 import sys
 from dataclasses import asdict
@@ -18,6 +17,7 @@ from vpu_fusion.config import SimConfig, StreamingConfig
 from vpu_fusion.evaluate import intelligibility_metrics, si_snr
 from vpu_fusion.model import FusionNet, apply_neural_fusion_streaming
 from vpu_fusion.physics import echo_path
+from vpu_fusion.splits import split_samples_by_voice
 from vpu_fusion.synthesize import generate_dataset
 from vpu_fusion.train import train_model
 
@@ -31,25 +31,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
-
-
-def source_hash(sample: Dict[str, object]) -> str:
-    return hashlib.sha256(np.asarray(sample["dry_clean"], dtype=np.float64).tobytes()).hexdigest()
-
-
-def split_samples(samples: List[Dict[str, object]]) -> tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
-    hashes = sorted({source_hash(sample) for sample in samples})
-    validation_count = max(1, len(hashes) // 5)
-    test_count = max(1, len(hashes) // 5)
-    train_count = len(hashes) - validation_count - test_count
-    train_hashes = set(hashes[:train_count])
-    validation_hashes = set(hashes[train_count:train_count + validation_count])
-    test_hashes = set(hashes[train_count + validation_count:])
-    return (
-        [sample for sample in samples if source_hash(sample) in train_hashes],
-        [sample for sample in samples if source_hash(sample) in validation_hashes],
-        [sample for sample in samples if source_hash(sample) in test_hashes],
-    )
 
 
 def add_echo(samples: List[Dict[str, object]], sample_rate: int) -> List[Dict[str, object]]:
@@ -102,13 +83,24 @@ def main() -> None:
         config, cache_dir=PROJECT_ROOT / "assets", utterance_count=50,
         noise_realizations=2, randomize_physics=True,
     )
-    train, validation, test = split_samples(samples)
+    train, validation, test = split_samples_by_voice(samples, seed=args.seed)
+    split_voices = {
+        "train": sorted({str(sample["source_voice"]) for sample in train}),
+        "validation": sorted({str(sample["source_voice"]) for sample in validation}),
+        "test": sorted({str(sample["source_voice"]) for sample in test}),
+    }
     train_echo = add_echo(train, config.sample_rate)
     validation_echo = add_echo(validation, config.sample_rate)
     test_echo = add_echo(test, config.sample_rate)
     print(f"device={device} train={len(train)}+{len(train_echo)} validation={len(validation)}+{len(validation_echo)} test={len(test)}+{len(test_echo)}", flush=True)
 
     checkpoint = torch.load(args.base_model, map_location="cpu", weights_only=False)
+    if checkpoint.get("split_method") not in (None, "deterministic_voice_hash_ranking"):
+        raise ValueError("base model uses an incompatible data split")
+    if checkpoint.get("split_voices") and checkpoint["split_voices"] != split_voices:
+        raise ValueError("base model uses a different voice split")
+    if "split_method" not in checkpoint:
+        print("warning: base checkpoint has no voice-split metadata", file=sys.stderr)
     model = train_model(
         train + train_echo, config, use_vpu=True, epochs=args.epochs,
         batch_size=args.batch_size, learning_rate=args.learning_rate,
@@ -122,6 +114,8 @@ def main() -> None:
         "state_dict": model.state_dict(), "config": asdict(config), "streaming": asdict(streaming),
         "best_validation_si_snr": model.best_validation_si_snr, "best_epoch": model.best_epoch,
         "history": model.history, "base_model": str(args.base_model),
+        "split_method": "deterministic_voice_hash_ranking",
+        "split_voices": split_voices,
     }, model_dir / "neural_fusion_100ms_aec.pt")
 
     baseline, baseline_config, baseline_streaming = load_model(args.base_model, device)
@@ -160,6 +154,8 @@ def main() -> None:
     manifest = {
         "device": str(device), "base_model": str(args.base_model), "train_samples": len(train + train_echo),
         "validation_samples": len(validation + validation_echo), "test_samples": len(rows),
+        "split_method": "deterministic_voice_hash_ranking",
+        "split_voices": split_voices,
         "streaming": asdict(streaming), "best_epoch": model.best_epoch,
         "best_validation_si_snr": model.best_validation_si_snr,
     }

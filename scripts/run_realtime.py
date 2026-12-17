@@ -12,9 +12,10 @@ from scipy.signal import resample_poly
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from vpu_fusion.aec import StreamingAEC, _vpu_threshold, estimate_delay
+from vpu_fusion.aec import AdaptiveVpuThreshold, StreamingAEC, estimate_delay
 from vpu_fusion.config import SimConfig, StreamingConfig
 from vpu_fusion.model import FusionNet
+from vpu_fusion.quality import VpuQualityMonitor
 from vpu_fusion.streaming import StreamingFusionEngine
 
 
@@ -97,10 +98,13 @@ def main() -> None:
         delay = estimate_delay(far, air, config.sample_rate)
         aec = StreamingAEC(
             config.sample_rate, delay_samples=delay,
-            vpu_threshold=_vpu_threshold(vpu, block_samples),
+            vpu_threshold=AdaptiveVpuThreshold(block_ms=streaming.chunk_ms),
             inactive_gain=args.inactive_gain, release_ms=args.release_ms,
         )
-    engine = StreamingFusionEngine(model, config, streaming, device=device, aec=aec)
+    engine = StreamingFusionEngine(
+        model, config, streaming, device=device, aec=aec,
+        vpu_monitor=VpuQualityMonitor(block_samples),
+    )
 
     output_stream = None
     if args.play:

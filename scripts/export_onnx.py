@@ -64,6 +64,7 @@ def waveform_parity(
         vpu = rng.standard_normal(samples).astype(np.float32)
         reference = apply_neural_fusion(air, vpu, model, config, device=torch.device("cpu"))
         output = onnx_fusion(air, vpu)
+        assert output.shape == reference.shape
         difference = np.abs(output - reference)
         rows.append({
             "samples": samples,

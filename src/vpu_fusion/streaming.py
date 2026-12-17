@@ -8,6 +8,8 @@ import torch
 from .aec import StreamingAEC
 from .config import SimConfig, StreamingConfig
 from .model import FusionNet, apply_neural_fusion
+from .quality import VpuQualityMonitor
+from .rules import denoise_air_only
 
 
 class StreamingFusionEngine:
@@ -19,6 +21,8 @@ class StreamingFusionEngine:
         device: Optional[torch.device] = None,
         safety_gain: Optional[float] = None,
         aec: Optional[StreamingAEC] = None,
+        vpu_monitor: Optional[VpuQualityMonitor] = None,
+        air_only_fallback: bool = True,
     ):
         self.model = model
         self.config = config
@@ -26,6 +30,8 @@ class StreamingFusionEngine:
         self.device = device or next(model.parameters()).device
         self.safety_gain = safety_gain
         self.aec = aec
+        self.vpu_monitor = vpu_monitor
+        self.air_only_fallback = air_only_fallback
         self.chunk_samples = max(1, int(config.sample_rate * self.streaming.chunk_ms / 1000))
         self.history_samples = max(0, int(config.sample_rate * self.streaming.history_ms / 1000))
         self.lookahead_samples = max(0, int(config.sample_rate * self.streaming.lookahead_ms / 1000))
@@ -42,6 +48,7 @@ class StreamingFusionEngine:
         self.last_processing_seconds = 0.0
         self.pending_processing_seconds = 0.0
         self.last_aec_result = None
+        self.last_vpu_quality = None
         if self.aec is not None:
             self.aec.reset()
 
@@ -55,10 +62,13 @@ class StreamingFusionEngine:
         segment_air = np.concatenate((self.air_history, current_air, future_air))
         segment_vpu = np.concatenate((self.vpu_history, current_vpu, future_vpu))
         started = time.perf_counter()
-        processed = apply_neural_fusion(
-            segment_air, segment_vpu, self.model, self.config,
-            device=self.device, safety_gain=self.safety_gain,
-        )
+        if self.vpu_monitor is not None and self.last_vpu_quality is not None and not self.last_vpu_quality["usable"] and self.air_only_fallback:
+            processed = denoise_air_only(segment_air, self.config)
+        else:
+            processed = apply_neural_fusion(
+                segment_air, segment_vpu, self.model, self.config,
+                device=self.device, safety_gain=self.safety_gain,
+            )
         self.last_processing_seconds = time.perf_counter() - started + self.pending_processing_seconds
         self.pending_processing_seconds = 0.0
         output = processed[self.history_samples:self.history_samples + self.chunk_samples].copy()
@@ -81,6 +91,8 @@ class StreamingFusionEngine:
             raise ValueError(f"expected {self.chunk_samples} samples per block")
         if not np.isfinite(air).all() or not np.isfinite(vpu).all():
             raise ValueError("input block contains non-finite values")
+        if self.vpu_monitor is not None:
+            self.last_vpu_quality = self.vpu_monitor.update(vpu)
         if self.aec is not None:
             if far_block is None:
                 raise ValueError("far_block is required when AEC is enabled")

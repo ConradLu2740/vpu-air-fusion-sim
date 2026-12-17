@@ -1,6 +1,5 @@
 import argparse
 import csv
-import hashlib
 import json
 import sys
 from dataclasses import asdict
@@ -16,6 +15,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from vpu_fusion.config import SimConfig, StreamingConfig
 from vpu_fusion.evaluate import intelligibility_metrics, si_snr
 from vpu_fusion.model import FusionNet, apply_neural_fusion, apply_neural_fusion_streaming
+from vpu_fusion.splits import split_samples_by_voice
 from vpu_fusion.synthesize import generate_dataset
 from vpu_fusion.train import train_model
 
@@ -28,26 +28,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
-
-
-def source_hash(sample: Dict[str, object]) -> str:
-    audio = np.asarray(sample["dry_clean"], dtype=np.float64)
-    return hashlib.sha256(audio.tobytes()).hexdigest()
-
-
-def split_samples(samples: List[Dict[str, object]]) -> tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
-    hashes = sorted({source_hash(sample) for sample in samples})
-    validation_count = max(1, len(hashes) // 5)
-    test_count = max(1, len(hashes) // 5)
-    train_count = len(hashes) - validation_count - test_count
-    train_hashes = set(hashes[:train_count])
-    validation_hashes = set(hashes[train_count:train_count + validation_count])
-    test_hashes = set(hashes[train_count + validation_count:])
-    return (
-        [sample for sample in samples if source_hash(sample) in train_hashes],
-        [sample for sample in samples if source_hash(sample) in validation_hashes],
-        [sample for sample in samples if source_hash(sample) in test_hashes],
-    )
 
 
 def load_model(path: Path, device: torch.device) -> tuple[FusionNet, SimConfig]:
@@ -82,7 +62,12 @@ def main() -> None:
         config, cache_dir=PROJECT_ROOT / "assets", utterance_count=50,
         noise_realizations=2, randomize_physics=True,
     )
-    train_samples, validation_samples, test_samples = split_samples(samples)
+    train_samples, validation_samples, test_samples = split_samples_by_voice(samples, seed=args.seed)
+    split_voices = {
+        "train": sorted({str(sample["source_voice"]) for sample in train_samples}),
+        "validation": sorted({str(sample["source_voice"]) for sample in validation_samples}),
+        "test": sorted({str(sample["source_voice"]) for sample in test_samples}),
+    }
     print(f"device={device} train={len(train_samples)} validation={len(validation_samples)} test={len(test_samples)}", flush=True)
 
     model = train_model(
@@ -101,8 +86,17 @@ def main() -> None:
         "best_validation_si_snr": model.best_validation_si_snr,
         "best_epoch": model.best_epoch,
         "history": model.history,
+        "split_method": "deterministic_voice_hash_ranking",
+        "split_voices": split_voices,
     }, model_dir / "neural_fusion_100ms.pt")
 
+    baseline_checkpoint = torch.load(args.baseline_model, map_location="cpu", weights_only=False)
+    if baseline_checkpoint.get("split_method") not in (None, "deterministic_voice_hash_ranking"):
+        raise ValueError("baseline model uses an incompatible data split")
+    if baseline_checkpoint.get("split_voices") and baseline_checkpoint["split_voices"] != split_voices:
+        raise ValueError("baseline model uses a different voice split")
+    if "split_method" not in baseline_checkpoint:
+        print("warning: baseline checkpoint has no voice-split metadata", file=sys.stderr)
     baseline, baseline_config = load_model(args.baseline_model, device)
     rows = []
     for sample in test_samples:
@@ -143,6 +137,8 @@ def main() -> None:
         "train_samples": len(train_samples),
         "validation_samples": len(validation_samples),
         "test_samples": len(test_samples),
+        "split_method": "deterministic_voice_hash_ranking",
+        "split_voices": split_voices,
         "streaming": asdict(streaming),
         "algorithmic_latency_ms": streaming.chunk_ms + streaming.lookahead_ms,
         "best_epoch": model.best_epoch,

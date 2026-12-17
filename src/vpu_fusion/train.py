@@ -20,6 +20,7 @@ class FusionDataset(Dataset):
         streaming: Optional[StreamingConfig] = None,
         seed: int = 0,
         random_chunks: bool = True,
+        gain_augmentation_db: float = 0.0,
     ):
         self.samples = samples
         self.use_vpu = use_vpu
@@ -27,6 +28,9 @@ class FusionDataset(Dataset):
         self.streaming = streaming
         self.rng = np.random.default_rng(seed)
         self.random_chunks = random_chunks
+        self.gain_augmentation_db = gain_augmentation_db
+        if gain_augmentation_db < 0:
+            raise ValueError("gain_augmentation_db must be non-negative")
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -63,6 +67,12 @@ class FusionDataset(Dataset):
         if self.use_vpu:
             vpu = np.asarray(sample["vpu"], dtype=np.float32)
             item["vpu"] = torch.from_numpy(self._slice(vpu, start, length))
+        if self.gain_augmentation_db > 0:
+            gain_db = float(self.rng.uniform(-self.gain_augmentation_db, self.gain_augmentation_db))
+            gain = 10 ** (gain_db / 20.0)
+            for key in ("air", "clean", "vpu"):
+                if key in item:
+                    item[key] = item[key] * gain
         return item
 
 
@@ -153,6 +163,7 @@ def train_model(
     dataset = FusionDataset(
         samples, use_vpu=use_vpu, sample_rate=config.sample_rate,
         streaming=streaming, seed=seed, random_chunks=True,
+        gain_augmentation_db=config.gain_augmentation_db,
     )
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0)
     model = FusionNet(in_channels=2 if use_vpu else 1).to(device)
@@ -165,6 +176,7 @@ def train_model(
             FusionDataset(
                 validation_samples, use_vpu=use_vpu, sample_rate=config.sample_rate,
                 streaming=streaming, seed=seed + 1, random_chunks=False,
+                gain_augmentation_db=0.0,
             ),
             batch_size=batch_size,
             shuffle=False,

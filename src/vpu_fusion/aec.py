@@ -1,4 +1,4 @@
-from typing import Dict, Optional
+from typing import Dict, Optional, Union
 
 import numpy as np
 from scipy.signal import correlate
@@ -151,6 +151,38 @@ def apply_aec(
     }
 
 
+class AdaptiveVpuThreshold:
+    def __init__(
+        self,
+        block_ms: float = 20.0,
+        history_blocks: int = 50,
+        min_threshold: float = 1e-4,
+        activation_ratio: float = 0.35,
+    ) -> None:
+        if block_ms <= 0 or history_blocks < 3 or min_threshold < 0 or not 0 < activation_ratio < 1:
+            raise ValueError("invalid adaptive VPU threshold configuration")
+        self.block_ms = block_ms
+        self.history_blocks = history_blocks
+        self.min_threshold = min_threshold
+        self.activation_ratio = activation_ratio
+        self.history = []
+
+    def update(self, block_rms: float) -> tuple[bool, float]:
+        if block_rms < 0 or not np.isfinite(block_rms):
+            raise ValueError("block_rms must be finite and non-negative")
+        self.history.append(float(block_rms))
+        if len(self.history) > self.history_blocks:
+            self.history = self.history[-self.history_blocks:]
+        if len(self.history) < 3:
+            threshold = max(self.min_threshold, block_rms * 0.5)
+        else:
+            values = np.asarray(self.history, dtype=np.float64)
+            floor = float(np.percentile(values, 20))
+            peak = float(np.percentile(values, 95))
+            threshold = max(self.min_threshold, floor + self.activation_ratio * (peak - floor), peak * 0.5)
+        return bool(block_rms > threshold), float(threshold)
+
+
 class StreamingAEC:
     def __init__(
         self,
@@ -161,7 +193,7 @@ class StreamingAEC:
         delay_samples: int = 0,
         max_filter_norm: float = 2.0,
         leakage: float = 1e-4,
-        vpu_threshold: Optional[float] = None,
+        vpu_threshold: Optional[Union[float, AdaptiveVpuThreshold]] = None,
         inactive_gain: float = 1.0,
         release_ms: float = 0.0,
     ):
@@ -231,7 +263,11 @@ class StreamingAEC:
 
         near_active = False
         if vpu is not None:
-            near_active = float(np.sqrt(np.mean(np.square(vpu)))) >= self.vpu_threshold
+            block_rms = float(np.sqrt(np.mean(np.square(vpu))))
+            if isinstance(self.vpu_threshold, AdaptiveVpuThreshold):
+                near_active, _ = self.vpu_threshold.update(block_rms)
+            else:
+                near_active = block_rms >= self.vpu_threshold
         if near_active:
             self.double_talk_blocks += 1
             self.inactive_blocks = 0

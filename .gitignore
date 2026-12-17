@@ -8,6 +8,7 @@ dist/
 
 # Generated artifacts
 outputs*/
+hf_pack/
 data_vibravox/
 *.pt
 *.onnx

@@ -4,8 +4,9 @@
 
 This is a Python 3.10+ research prototype for fusing air-microphone and VPU bone-conduction signals to reduce call noise.
 
-- `src/vpu_fusion/` contains the package: `physics.py` models acoustic and VPU paths; `synthesize.py` builds datasets; `rules.py` provides the rule-based baseline; `aec.py` implements frequency-domain echo cancellation; `model.py`, `train.py`, and `evaluate.py` implement the neural pipeline; `vibravox.py` handles real-data preparation; `config.py` defines `SimConfig`.
+- `src/vpu_fusion/` contains the package: `physics.py` models acoustic and VPU paths; `synthesize.py` builds datasets; `rules.py` provides the rule-based baseline; `aec.py` implements frequency-domain echo cancellation and causal VPU thresholding; `model.py`, `train.py`, and `evaluate.py` implement the neural pipeline; `quality.py` monitors VPU usability; `splits.py` builds voice-disjoint synthetic splits; `vibravox.py` handles real-data preparation; `config.py` defines `SimConfig`.
 - `scripts/` contains command-line entry points. Use `run_demo.py` for the synthetic pipeline and `validate_*.py` for regression checks.
+- `hardware/earclip_bes2800hp/` contains the stage-0 BES2800HP ear-clip headset design package. Do not create pin-level schematics until the NDA datasheet, exact orderable part, and EVK are available.
 - `assets/` stores 50 source WAV files, `clean_speech_0.wav` through `clean_speech_49.wav`.
 - `docs/superpowers/` holds design specifications and implementation plans.
 - `outputs_final/`, `outputs_real/`, `outputs_aec/`, and `outputs_low_latency/` contain generated audio, metrics, listening pages, and model checkpoints. Treat them as artifacts, not source.
@@ -26,6 +27,7 @@ python scripts/validate_aec.py
 python scripts/validate_aec_fusion.py
 python scripts/validate_streaming_aec.py
 python scripts/validate_streaming.py --model outputs_real/models/real_pretrain.pt
+python scripts/validate_robustness.py
 python scripts/validate_vibravox.py
 python scripts/validate_training.py
 python -m compileall -q src scripts

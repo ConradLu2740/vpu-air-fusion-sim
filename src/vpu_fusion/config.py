@@ -13,6 +13,8 @@ class SimConfig:
     snr_levels: Tuple[float, ...] = (0.0, 10.0, 20.0)
     noise_types: Tuple[str, ...] = ("wind", "traffic", "chatter")
     speech_rms: float = 0.08
+    vpu_noise_attenuation_db: float = 12.0
+    gain_augmentation_db: float = 12.0
 
 
 @dataclass
