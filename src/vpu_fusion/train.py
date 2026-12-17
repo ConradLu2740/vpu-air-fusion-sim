@@ -21,6 +21,9 @@ class FusionDataset(Dataset):
         seed: int = 0,
         random_chunks: bool = True,
         gain_augmentation_db: float = 0.0,
+        vpu_dropout_prob: float = 0.0,
+        high_snr_threshold_db: float = 15.0,
+        high_snr_loss_weight: float = 1.0,
     ):
         self.samples = samples
         self.use_vpu = use_vpu
@@ -29,8 +32,13 @@ class FusionDataset(Dataset):
         self.rng = np.random.default_rng(seed)
         self.random_chunks = random_chunks
         self.gain_augmentation_db = gain_augmentation_db
+        self.vpu_dropout_prob = vpu_dropout_prob
+        self.high_snr_threshold_db = high_snr_threshold_db
+        self.high_snr_loss_weight = high_snr_loss_weight
         if gain_augmentation_db < 0:
             raise ValueError("gain_augmentation_db must be non-negative")
+        if not 0.0 <= vpu_dropout_prob <= 1.0:
+            raise ValueError("vpu_dropout_prob must be between 0 and 1")
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -64,9 +72,23 @@ class FusionDataset(Dataset):
             "target_start": torch.tensor(target_start, dtype=torch.long),
             "target_length": torch.tensor(target_length, dtype=torch.long),
         }
+        dropout = False
         if self.use_vpu:
             vpu = np.asarray(sample["vpu"], dtype=np.float32)
-            item["vpu"] = torch.from_numpy(self._slice(vpu, start, length))
+            vpu = self._slice(vpu, start, length)
+            if self.rng.random() < self.vpu_dropout_prob:
+                dropout = True
+                if self.rng.random() < 0.7:
+                    vpu = np.zeros_like(vpu)
+                else:
+                    vpu = vpu + self.rng.standard_normal(vpu.shape).astype(np.float32) * float(np.std(vpu))
+            item["vpu"] = torch.from_numpy(vpu)
+            item["vpu_dropout"] = torch.tensor(float(dropout))
+        snr_db = float(sample.get("snr_db", 0.0))
+        item["loss_weight"] = torch.tensor(
+            self.high_snr_loss_weight if snr_db >= self.high_snr_threshold_db else 1.0,
+            dtype=torch.float32,
+        )
         if self.gain_augmentation_db > 0:
             gain_db = float(self.rng.uniform(-self.gain_augmentation_db, self.gain_augmentation_db))
             gain = 10 ** (gain_db / 20.0)
@@ -76,14 +98,18 @@ class FusionDataset(Dataset):
         return item
 
 
-def si_snr(estimate: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+def si_snr_per_sample(estimate: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     estimate = estimate - estimate.mean(dim=-1, keepdim=True)
     target = target - target.mean(dim=-1, keepdim=True)
     projection = (estimate * target).sum(dim=-1, keepdim=True) / (target.square().sum(dim=-1, keepdim=True) + 1e-8)
     target_component = projection * target
     noise = estimate - target_component
     ratio = 10 * torch.log10((target_component.square().sum(dim=-1) + 1e-8) / (noise.square().sum(dim=-1) + 1e-8))
-    return ratio.mean()
+    return ratio.squeeze(-1)
+
+
+def si_snr(estimate: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    return si_snr_per_sample(estimate, target).mean()
 
 
 def _target_slices(batch: Dict[str, torch.Tensor], config: SimConfig) -> tuple[slice, slice]:
@@ -98,7 +124,13 @@ def _target_slices(batch: Dict[str, torch.Tensor], config: SimConfig) -> tuple[s
     return slice(start, start + length), slice(frame_start, frame_end)
 
 
-def _loss_for_batch(batch: Dict[str, torch.Tensor], model: FusionNet, config: SimConfig, use_vpu: bool) -> torch.Tensor:
+def _loss_for_batch(
+    batch: Dict[str, torch.Tensor],
+    model: FusionNet,
+    config: SimConfig,
+    use_vpu: bool,
+    air_only_teacher: Optional[FusionNet] = None,
+) -> torch.Tensor:
     air = batch["air"]
     clean = batch["clean"]
     vpu = batch["vpu"] if use_vpu else None
@@ -109,8 +141,32 @@ def _loss_for_batch(batch: Dict[str, torch.Tensor], model: FusionNet, config: Si
     estimated_spectrum = (air_spectrum.unsqueeze(1) * mask).squeeze(1)
     estimated = _istft_torch(estimated_spectrum, config, clean.shape[-1])
     wave_slice, spectrum_slice = _target_slices(batch, config)
-    spectral = torch.mean(torch.abs(estimated_spectrum[..., spectrum_slice] - clean_spectrum[..., spectrum_slice]) ** 2)
-    return -si_snr(estimated[..., wave_slice], clean[..., wave_slice]) + 0.05 * spectral
+    estimated_si_snr = si_snr_per_sample(estimated[..., wave_slice], clean[..., wave_slice])
+    raw_si_snr = si_snr_per_sample(air[..., wave_slice], clean[..., wave_slice])
+    spectral = torch.mean(
+        torch.abs(estimated_spectrum[..., spectrum_slice] - clean_spectrum[..., spectrum_slice]) ** 2,
+        dim=(-2, -1),
+    )
+    regression = torch.relu(raw_si_snr - estimated_si_snr)
+    weights = batch.get("loss_weight", torch.ones_like(estimated_si_snr))
+    loss = weights * (
+        -estimated_si_snr
+        + config.spectral_loss_weight * spectral
+        + config.regression_loss_weight * regression
+    )
+    if air_only_teacher is not None and use_vpu and "vpu_dropout" in batch:
+        dropout = batch["vpu_dropout"] > 0.5
+        if torch.any(dropout):
+            with torch.no_grad():
+                teacher_mask = air_only_teacher(_features(air_spectrum, None))
+                teacher_spectrum = (air_spectrum.unsqueeze(1) * teacher_mask).squeeze(1)
+                teacher_estimated = _istft_torch(teacher_spectrum, config, clean.shape[-1])
+            consistency = torch.mean(
+                (estimated[dropout][..., wave_slice] - teacher_estimated[dropout][..., wave_slice]) ** 2,
+                dim=-1,
+            )
+            loss = loss + config.air_only_consistency_weight * consistency.mean() * dropout.float().mean()
+    return loss.mean()
 
 
 @torch.no_grad()
@@ -155,6 +211,7 @@ def train_model(
     checkpoint_path: Optional[Path] = None,
     resume_state: Optional[Dict[str, object]] = None,
     streaming: Optional[StreamingConfig] = None,
+    air_only_teacher: Optional[FusionNet] = None,
 ) -> FusionNet:
     random.seed(seed)
     np.random.seed(seed)
@@ -164,9 +221,12 @@ def train_model(
         samples, use_vpu=use_vpu, sample_rate=config.sample_rate,
         streaming=streaming, seed=seed, random_chunks=True,
         gain_augmentation_db=config.gain_augmentation_db,
+        vpu_dropout_prob=config.vpu_dropout_prob if use_vpu else 0.0,
+        high_snr_threshold_db=config.high_snr_threshold_db,
+        high_snr_loss_weight=config.high_snr_loss_weight,
     )
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0)
-    model = FusionNet(in_channels=2 if use_vpu else 1).to(device)
+    model = FusionNet(in_channels=2 if use_vpu else 1, mask_max=config.mask_max).to(device)
     if initial_state is not None:
         model.load_state_dict(initial_state)
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
@@ -177,6 +237,9 @@ def train_model(
                 validation_samples, use_vpu=use_vpu, sample_rate=config.sample_rate,
                 streaming=streaming, seed=seed + 1, random_chunks=False,
                 gain_augmentation_db=0.0,
+                vpu_dropout_prob=0.0,
+                high_snr_threshold_db=config.high_snr_threshold_db,
+                high_snr_loss_weight=1.0,
             ),
             batch_size=batch_size,
             shuffle=False,
@@ -209,7 +272,7 @@ def train_model(
         for batch in loader:
             batch = {key: value.to(device) for key, value in batch.items()}
             optimizer.zero_grad()
-            loss = _loss_for_batch(batch, model, config, use_vpu)
+            loss = _loss_for_batch(batch, model, config, use_vpu, air_only_teacher=air_only_teacher)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()

@@ -196,3 +196,15 @@ python -m compileall -q src scripts
 
 - 全局记忆：`C:/Users/13906/.kimi-code/MEMORY.md` 第 8 节已追加 2026-12-17 更新。
 - Mnemon 已保存缺陷分析、修复内容和验证结果。
+
+## 11. 鲁棒性 v2 模型改进
+
+- 用户批准改进高 SNR 退化、VPU 反效果、掩码重建能力和整体训练/推理框架，暂不做硬件校准与 NPU 量化移植。
+- 新增高 SNR 样本加权、原始气导 SI-SNR 回归惩罚、可调频谱损失、25% VPU dropout/损坏增广和 air-only 教师一致性损失。
+- 新增 `VpuFusionConfidence` 置信度门控，可由 `run_realtime.py --vpu-confidence-gate` 启用。
+- `FusionNet` 新增 `mask_max` 参数。标准掩码 `1.0` 优于扩展掩码 `2.0`，因此选择标准掩码候选。
+- 候选模型 `outputs_robust_v2_mask1` 已替换 `outputs_low_latency`。测试平均 SI-SNR 14.933904 dB，原始气导退化 6/180，VPU 反效果 24/180；最差原始气导 delta -2.675872 dB，最差 VPU delta -7.754472 dB。
+- 扩展掩码候选 `outputs_robust_v2_mask2` 平均 SI-SNR 14.835025 dB，原始气导退化 9/180，VPU 反效果 31/180，已排除。
+- 置信度门控平均 SI-SNR 14.905649 dB，最差原始气导 delta 改善到 -2.362983 dB，保留为可选项。
+- AEC、AEC+CNN、流式 AEC、流式、鲁棒性、训练和 compileall 验证均通过。ONNX 波形相对 L2 约 1.6e-7。
+- 旧版模型和指标备份在 `outputs_backup/20261217-150256`。

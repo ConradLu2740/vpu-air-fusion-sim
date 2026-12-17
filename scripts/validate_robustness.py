@@ -57,6 +57,23 @@ def test_quality():
     assert engine.last_vpu_quality["usable"] is False
 
 
+def test_confidence():
+    from vpu_fusion.quality import VpuFusionConfidence
+
+    monitor = VpuFusionConfidence(block_size=320, min_confidence=0.2, smoothing=0.5)
+    t = np.arange(320) / 16000
+    air = 0.1 * np.sin(2 * np.pi * 220 * t)
+    vpu = 0.05 * np.sin(2 * np.pi * 220 * t)
+    for _ in range(4):
+        result = monitor.update(air, vpu)
+    assert result["usable"] is True
+
+    for _ in range(4):
+        result = monitor.update(air, np.zeros(320))
+    assert result["usable"] is False
+    assert result["reason"] == "low_vpu_energy"
+
+
 def test_sensor_noise():
     from vpu_fusion.synthesize import generate_dataset
 
@@ -198,10 +215,11 @@ def test_gain():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--only", choices=("quality", "sensor-noise", "splits", "threshold", "gain", "all"), default="all")
+    parser.add_argument("--only", choices=("quality", "confidence", "sensor-noise", "splits", "threshold", "gain", "all"), default="all")
     args = parser.parse_args()
     tests = {
         "quality": test_quality,
+        "confidence": test_confidence,
         "sensor-noise": test_sensor_noise,
         "splits": test_splits,
         "threshold": test_threshold,

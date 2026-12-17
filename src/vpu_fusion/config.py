@@ -15,6 +15,13 @@ class SimConfig:
     speech_rms: float = 0.08
     vpu_noise_attenuation_db: float = 12.0
     gain_augmentation_db: float = 12.0
+    spectral_loss_weight: float = 0.2
+    high_snr_threshold_db: float = 15.0
+    high_snr_loss_weight: float = 2.0
+    regression_loss_weight: float = 0.5
+    vpu_dropout_prob: float = 0.25
+    air_only_consistency_weight: float = 0.2
+    mask_max: float = 1.0
 
 
 @dataclass

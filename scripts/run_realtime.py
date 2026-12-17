@@ -15,7 +15,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from vpu_fusion.aec import AdaptiveVpuThreshold, StreamingAEC, estimate_delay
 from vpu_fusion.config import SimConfig, StreamingConfig
 from vpu_fusion.model import FusionNet
-from vpu_fusion.quality import VpuQualityMonitor
+from vpu_fusion.quality import VpuFusionConfidence, VpuQualityMonitor
 from vpu_fusion.streaming import StreamingFusionEngine
 
 
@@ -25,6 +25,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--vpu", type=Path, required=True, help="VPU WAV.")
     parser.add_argument("--far", type=Path, help="Optional far-end reference WAV for AEC.")
     parser.add_argument("--aec", action="store_true", help="Enable streaming AEC before fusion.")
+    parser.add_argument("--vpu-confidence-gate", action="store_true", help="Fall back to air-only when VPU confidence is low.")
     parser.add_argument("--inactive-gain", type=float, default=0.1, help="Output gain after VPU inactivity release.")
     parser.add_argument("--release-ms", type=float, default=150.0, help="Keep gate open this long after near-end speech.")
     parser.add_argument("--model", type=Path, default=Path("outputs_aec_finetune/models/neural_fusion_100ms_aec.pt"))
@@ -68,7 +69,7 @@ def main() -> None:
     checkpoint = torch.load(args.model, map_location="cpu", weights_only=False)
     config = SimConfig(**checkpoint.get("config", {}))
     streaming = StreamingConfig(**checkpoint.get("streaming", {}))
-    model = FusionNet(in_channels=2)
+    model = FusionNet(in_channels=2, mask_max=config.mask_max)
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     device = torch.device(args.device)
@@ -104,6 +105,7 @@ def main() -> None:
     engine = StreamingFusionEngine(
         model, config, streaming, device=device, aec=aec,
         vpu_monitor=VpuQualityMonitor(block_samples),
+        confidence_monitor=VpuFusionConfidence(block_samples) if args.vpu_confidence_gate else None,
     )
 
     output_stream = None

@@ -9,8 +9,11 @@ from .config import SimConfig
 
 
 class FusionNet(nn.Module):
-    def __init__(self, in_channels: int = 2, hidden_channels: int = 16):
+    def __init__(self, in_channels: int = 2, hidden_channels: int = 16, mask_max: float = 1.0):
         super().__init__()
+        if mask_max <= 0.05:
+            raise ValueError("mask_max must be greater than 0.05")
+        self.mask_max = float(mask_max)
         self.net = nn.Sequential(
             nn.Conv2d(in_channels, hidden_channels, kernel_size=3, padding=1),
             nn.ReLU(),
@@ -23,7 +26,7 @@ class FusionNet(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return 0.05 + 0.95 * self.net(x)
+        return 0.05 + (self.mask_max - 0.05) * self.net(x)
 
 
 def _window(config: SimConfig) -> torch.Tensor:
@@ -112,7 +115,7 @@ def apply_neural_fusion(
     config: SimConfig,
     device: Optional[torch.device] = None,
     safety_gain: Optional[float] = None,
-    normalize_gain: bool = True,
+    normalize_gain: bool = False,
 ) -> np.ndarray:
     device = device or next(model.parameters()).device
     model.eval()
@@ -147,7 +150,7 @@ def apply_aec_neural_fusion(
     device: Optional[torch.device] = None,
     safety_gain: Optional[float] = None,
     aec_options: Optional[Dict[str, object]] = None,
-    normalize_gain: bool = True,
+    normalize_gain: bool = False,
 ) -> Dict[str, object]:
     if len(air) != len(far_end) or len(vpu) != len(air):
         raise ValueError("air, vpu, and far_end must have the same length")
@@ -171,7 +174,7 @@ def apply_neural_fusion_streaming(
     lookahead_ms: float = 500.0,
     history_ms: float = 200.0,
     safety_gain: Optional[float] = None,
-    normalize_gain: bool = True,
+    normalize_gain: bool = False,
 ) -> np.ndarray:
     if chunk_ms <= 0 or lookahead_ms < chunk_ms or history_ms < 0:
         raise ValueError("require chunk_ms > 0, lookahead_ms >= chunk_ms, history_ms >= 0")

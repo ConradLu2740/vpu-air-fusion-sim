@@ -100,7 +100,7 @@ def main() -> None:
     checkpoint = torch.load(args.model, map_location="cpu", weights_only=False)
     config = SimConfig(**checkpoint.get("config", {}))
     streaming = StreamingConfig(**checkpoint.get("streaming", {}))
-    model = FusionNet(in_channels=2)
+    model = FusionNet(in_channels=2, mask_max=config.mask_max)
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     args.output_dir.mkdir(parents=True, exist_ok=True)

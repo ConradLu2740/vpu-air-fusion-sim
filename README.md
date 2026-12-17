@@ -14,6 +14,8 @@ The project includes synthetic acoustic simulation, rule-based and neural fusion
 - Causal VPU quality monitoring with air-only fallback
 - Voice-disjoint synthetic splits and VPU environment-noise augmentation
 - Input gain normalization and training gain augmentation
+- High-SNR regression penalty and VPU dropout training
+- Optional VPU confidence gating with air-only fallback
 - Real-time playback verified on Windows
 - BES2800HP ear-clip hardware design is in stage 0: requirements, architecture, interface control, draft BOM, and supplier inquiry are documented under `hardware/earclip_bes2800hp/`
 
@@ -85,7 +87,7 @@ python scripts/run_realtime.py \
   --device cpu
 ```
 
-Add `--far FAR.wav --aec` to enable echo cancellation. Add `--realtime` to pace 20 ms blocks and `--play` to monitor output through the default audio device.
+Add `--far FAR.wav --aec` to enable echo cancellation. Add `--vpu-confidence-gate` to fall back to air-only when VPU confidence is low. Add `--realtime` to pace 20 ms blocks and `--play` to monitor output through the default audio device.
 
 ## Quick start
 
@@ -158,16 +160,16 @@ The repository uses assertion-based validation scripts rather than a pytest suit
 
 | Metric | Result |
 |---|---:|
-| 100 ms model test SI-SNR | 14.328 dB |
-| 520 ms baseline test SI-SNR | 14.364 dB |
-| 100 ms model test STOI | 0.9124 |
-| 100 ms model test PESQ | 2.5509 |
+| 100 ms model test SI-SNR | 14.934 dB |
+| 520 ms baseline test SI-SNR | 14.932 dB |
+| 100 ms model test STOI | 0.9192 |
+| 100 ms model test PESQ | 2.6169 |
 | Gated AEC far-only ERLE | 36.877 dB |
 | Gated AEC double-talk near-end SI-SNR | 21.252 dB |
-| Real-time CPU p99 | 2.204 ms |
-| ONNX Runtime waveform p99 | 3.215 ms |
+| Real-time CPU p99 | 3.135 ms |
+| ONNX Runtime waveform p99 | 6.105 ms |
 
-Model results use the voice-disjoint split, VPU environment noise, and gain augmentation. The 100 ms model is 0.036 dB below the 520 ms baseline in SI-SNR and 0.026 higher in PESQ. AEC metrics use the existing gated-AEC validation; timing rows use the current 100 ms checkpoint.
+Model results use the voice-disjoint split, VPU environment noise, gain augmentation, high-SNR weighting, regression penalty, VPU dropout, and air-only teacher consistency. The 100 ms model matches the 520 ms baseline in SI-SNR and is 0.011 higher in PESQ. AEC metrics use the existing gated-AEC validation; timing rows use the current 100 ms checkpoint.
 
 ## Limitations
 

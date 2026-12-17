@@ -45,7 +45,7 @@ def _input_gain(air: np.ndarray, config: SimConfig) -> float:
 
 
 class OnnxFusion:
-    def __init__(self, model_path: Path, config: SimConfig, safety_gain: Optional[float] = None, normalize_gain: bool = True):
+    def __init__(self, model_path: Path, config: SimConfig, safety_gain: Optional[float] = None, normalize_gain: bool = False):
         try:
             import onnxruntime as ort
         except ImportError as error:

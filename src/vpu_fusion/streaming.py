@@ -8,7 +8,7 @@ import torch
 from .aec import StreamingAEC
 from .config import SimConfig, StreamingConfig
 from .model import FusionNet, apply_neural_fusion
-from .quality import VpuQualityMonitor
+from .quality import VpuFusionConfidence, VpuQualityMonitor
 from .rules import denoise_air_only
 
 
@@ -22,6 +22,7 @@ class StreamingFusionEngine:
         safety_gain: Optional[float] = None,
         aec: Optional[StreamingAEC] = None,
         vpu_monitor: Optional[VpuQualityMonitor] = None,
+        confidence_monitor: Optional[VpuFusionConfidence] = None,
         air_only_fallback: bool = True,
     ):
         self.model = model
@@ -31,6 +32,7 @@ class StreamingFusionEngine:
         self.safety_gain = safety_gain
         self.aec = aec
         self.vpu_monitor = vpu_monitor
+        self.confidence_monitor = confidence_monitor
         self.air_only_fallback = air_only_fallback
         self.chunk_samples = max(1, int(config.sample_rate * self.streaming.chunk_ms / 1000))
         self.history_samples = max(0, int(config.sample_rate * self.streaming.history_ms / 1000))
@@ -49,6 +51,7 @@ class StreamingFusionEngine:
         self.pending_processing_seconds = 0.0
         self.last_aec_result = None
         self.last_vpu_quality = None
+        self.last_confidence = None
         if self.aec is not None:
             self.aec.reset()
 
@@ -62,7 +65,9 @@ class StreamingFusionEngine:
         segment_air = np.concatenate((self.air_history, current_air, future_air))
         segment_vpu = np.concatenate((self.vpu_history, current_vpu, future_vpu))
         started = time.perf_counter()
-        if self.vpu_monitor is not None and self.last_vpu_quality is not None and not self.last_vpu_quality["usable"] and self.air_only_fallback:
+        vpu_unusable = self.vpu_monitor is not None and self.last_vpu_quality is not None and not self.last_vpu_quality["usable"]
+        low_confidence = self.confidence_monitor is not None and self.last_confidence is not None and not self.last_confidence["usable"]
+        if (vpu_unusable or low_confidence) and self.air_only_fallback:
             processed = denoise_air_only(segment_air, self.config)
         else:
             processed = apply_neural_fusion(
@@ -93,6 +98,8 @@ class StreamingFusionEngine:
             raise ValueError("input block contains non-finite values")
         if self.vpu_monitor is not None:
             self.last_vpu_quality = self.vpu_monitor.update(vpu)
+        if self.confidence_monitor is not None:
+            self.last_confidence = self.confidence_monitor.update(air, vpu)
         if self.aec is not None:
             if far_block is None:
                 raise ValueError("far_block is required when AEC is enabled")

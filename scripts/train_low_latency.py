@@ -27,13 +27,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--spectral-loss-weight", type=float, default=0.2)
+    parser.add_argument("--high-snr-loss-weight", type=float, default=2.0)
+    parser.add_argument("--regression-loss-weight", type=float, default=0.5)
+    parser.add_argument("--vpu-dropout-prob", type=float, default=0.25)
+    parser.add_argument("--air-only-consistency-weight", type=float, default=0.2)
+    parser.add_argument("--mask-max", type=float, default=1.0)
+    parser.add_argument("--air-only-model", type=Path, default=Path("outputs_final/models/neural_no_vpu.pt"))
+    parser.add_argument("--normalize-gain", action="store_true")
     return parser.parse_args()
 
 
 def load_model(path: Path, device: torch.device) -> tuple[FusionNet, SimConfig]:
     checkpoint = torch.load(path, map_location=device, weights_only=False)
     config = SimConfig(**checkpoint.get("config", {}))
-    model = FusionNet(in_channels=2).to(device)
+    model = FusionNet(in_channels=2, mask_max=config.mask_max).to(device)
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     return model, config
@@ -56,7 +64,16 @@ def summarize(rows: List[Dict[str, object]]) -> Dict[str, Dict[str, float]]:
 def main() -> None:
     args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    config = SimConfig(duration=3.0, seed=args.seed)
+    config = SimConfig(
+        duration=3.0,
+        seed=args.seed,
+        spectral_loss_weight=args.spectral_loss_weight,
+        high_snr_loss_weight=args.high_snr_loss_weight,
+        regression_loss_weight=args.regression_loss_weight,
+        vpu_dropout_prob=args.vpu_dropout_prob,
+        air_only_consistency_weight=args.air_only_consistency_weight,
+        mask_max=args.mask_max,
+    )
     streaming = StreamingConfig(chunk_ms=20.0, history_ms=200.0, lookahead_ms=80.0)
     samples = generate_dataset(
         config, cache_dir=PROJECT_ROOT / "assets", utterance_count=50,
@@ -70,12 +87,19 @@ def main() -> None:
     }
     print(f"device={device} train={len(train_samples)} validation={len(validation_samples)} test={len(test_samples)}", flush=True)
 
+    air_only_checkpoint = torch.load(args.air_only_model, map_location=device, weights_only=False)
+    air_only_config = SimConfig(**air_only_checkpoint.get("config", {}))
+    air_only_teacher = FusionNet(in_channels=1, mask_max=air_only_config.mask_max).to(device)
+    air_only_teacher.load_state_dict(air_only_checkpoint["state_dict"])
+    air_only_teacher.eval()
+
     model = train_model(
         train_samples, config, use_vpu=True, epochs=args.epochs,
         batch_size=args.batch_size, seed=args.seed, device=device,
         validation_samples=validation_samples, patience=10,
         checkpoint_path=args.output_dir / "checkpoints/latest.pt",
         streaming=streaming,
+        air_only_teacher=air_only_teacher,
     )
     model_dir = args.output_dir / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -103,12 +127,16 @@ def main() -> None:
         air = np.asarray(sample["air"], dtype=np.float64)
         vpu = np.asarray(sample["vpu"], dtype=np.float64)
         clean = np.asarray(sample["clean"], dtype=np.float64)
-        baseline_output = apply_neural_fusion(air, vpu, baseline, baseline_config, device=device)
+        baseline_output = apply_neural_fusion(
+            air, vpu, baseline, baseline_config, device=device,
+            normalize_gain=args.normalize_gain,
+        )
         low_latency_output = apply_neural_fusion_streaming(
             air, vpu, model, config, device=device,
             chunk_ms=streaming.chunk_ms,
             lookahead_ms=streaming.lookahead_ms,
             history_ms=streaming.history_ms,
+            normalize_gain=args.normalize_gain,
         )
         row = {
             "name": str(sample["name"]),
