@@ -19,7 +19,8 @@
 - Token 名称：`kimi-code-cli`
 - 权限：Write
 - Token 内容未写入文档或记忆。
-- 已创建公开模型仓库 `conradlu/vpu-air-fusion` 并上传 `hf_pack/`，提交 `6f6ca248ced44a9380c4add58362c90fb02920fc`。旧仓库 `conradlu/vpu-air-fusion-100ms` 已删除。
+- 已创建公开模型仓库 `conradlu/vpu-air-fusion` 并上传 `hf_pack/`，当前提交 `d8f5cead82564eac9dc3260f4f12c23889b6e905`。旧仓库 `conradlu/vpu-air-fusion-100ms` 已删除。
+- GitHub 部署源码已推送到 `main`，提交 `a83adab64b9d8000b595b51e6fec491b2958889a`，包含鲁棒性修复、ONNX 输出形状修复和 HF 下载推理示例。
 
 后续上传命令示例：
 
