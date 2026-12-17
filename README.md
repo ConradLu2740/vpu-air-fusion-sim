@@ -103,6 +103,19 @@ Train the 100 ms streaming model:
 python scripts/train_low_latency.py --epochs 60
 ```
 
+Run the three-expert gating and architecture experiments:
+
+```bash
+python scripts/train_gated_fusion.py --epochs-gate 20 --skip-finetune
+python scripts/train_gated_fusion.py --gate-checkpoint outputs_gated_fusion/gate.pt --epochs-finetune 20
+python scripts/train_gated_fusion.py --fusion-model outputs_deep_filter_lite_warm/model.pt --fusion-architecture deep_filter_lite --epochs-gate 20 --skip-finetune --output-dir outputs_gated_deep_filter
+python scripts/evaluate_gate_policy.py
+python scripts/train_gated_fusion.py --fusion-model outputs_deep_filter_lite_warm/model.pt --fusion-architecture deep_filter_lite --gate-checkpoint outputs_gated_deep_filter/gate.pt --skip-finetune --fusion-floor 0.5 --gate-temperature 0.15 --output-dir outputs_gated_deep_filter_auto
+python scripts/export_upgrade_onnx.py --output-dir hf_pack_auto
+python scripts/train_architectures.py --architecture complex_mask --epochs 60 --warm-start --output-dir outputs_complex_mask_warm
+python scripts/train_architectures.py --architecture deep_filter_lite --epochs 60 --warm-start --output-dir outputs_deep_filter_lite_warm
+```
+
 Run real-time AEC plus fusion:
 
 ```bash
@@ -129,6 +142,8 @@ python scripts/export_onnx.py
 - `src/vpu_fusion/aec.py`: offline and streaming frequency-domain AEC with causal adaptive VPU threshold.
 - `src/vpu_fusion/model.py`: CNN, offline inference, streaming inference, gain normalization, and AEC wrapper.
 - `src/vpu_fusion/quality.py`: causal VPU quality monitoring.
+- `src/vpu_fusion/gating.py`: three-expert causal gate and gated streaming inference.
+- `src/vpu_fusion/architectures.py`: complex-mask and deep-filter Lite models.
 - `src/vpu_fusion/splits.py`: voice-disjoint synthetic data splitting.
 - `src/vpu_fusion/train.py`: streaming-aware training, gain augmentation, and validation.
 - `src/vpu_fusion/evaluate.py`: SI-SNR, STOI, PESQ, and spectral metrics.
@@ -150,6 +165,7 @@ python scripts/validate_aec_fusion.py
 python scripts/validate_streaming_aec.py
 python scripts/validate_streaming.py --model outputs_low_latency/models/neural_fusion_100ms.pt --lookahead-ms 80
 python scripts/validate_robustness.py
+python scripts/validate_fusion_upgrades.py
 python scripts/validate_training.py
 python -m compileall -q src scripts
 ```
@@ -170,6 +186,23 @@ The repository uses assertion-based validation scripts rather than a pytest suit
 | ONNX Runtime waveform p99 | 6.105 ms |
 
 Model results use the voice-disjoint split, VPU environment noise, gain augmentation, high-SNR weighting, regression penalty, VPU dropout, and air-only teacher consistency. The 100 ms model matches the 520 ms baseline in SI-SNR and is 0.011 higher in PESQ. AEC metrics use the existing gated-AEC validation; timing rows use the current 100 ms checkpoint.
+
+## Fusion upgrade candidates
+
+All candidates use the same 180-sample voice-disjoint synthetic test set and 100 ms streaming configuration.
+
+| Candidate | Parameters | SI-SNR | STOI | PESQ | 20 dB SI-SNR | Worse than baseline |
+|---|---:|---:|---:|---:|---:|---:|
+| Current real-mask fusion | 4,961 | 14.934 dB | 0.91923 | 2.61686 | 22.137 dB | 0/180 |
+| Frozen three-expert gate | 10,037 | 15.056 dB | 0.91944 | 2.59118 | 22.505 dB | 20/180 |
+| Warm-started complex mask | 4,978 | 15.341 dB | 0.92193 | 2.65306 | 22.714 dB | 36/180 |
+| Warm-started deep-filter Lite | 5,063 | 15.552 dB | 0.92479 | 2.71918 | 22.735 dB | 15/180 |
+| Deep-filter Lite + frozen gate | 10,139 | 15.609 dB | 0.92500 | 2.71359 | 22.929 dB | 19/180 |
+| Deep-filter Lite + automatic gate | 10,139 | 15.581 dB | 0.92492 | 2.71833 | 22.823 dB | 16/180 |
+
+The frozen gate reduces raw-air regressions from 6/180 to 1/180. End-to-end expert fine-tuning reduced gated SI-SNR to 14.846 dB and is retained only as a negative control. The deep-filter Lite candidate has the strongest average metrics; the frozen gate has the smallest raw-air regression count. Combining deep-filter Lite with the frozen gate improves 20 dB SI-SNR from 22.735 to 22.929 dB and reduces raw-air regressions from 4/180 to 2/180, with small mean losses at 0 and 10 dB. The automatic gate uses `gate_temperature=0.15` and `fusion_floor=0.5`; relative to deep-filter Lite alone it changes 0 dB by -0.002 dB, 10 dB by +0.0003 dB, and 20 dB by +0.088 dB, with PESQ changing by -0.0008.
+
+![Automatic three-expert fusion architecture](docs/superpowers/model_architecture_auto.png)
 
 ## Limitations
 
