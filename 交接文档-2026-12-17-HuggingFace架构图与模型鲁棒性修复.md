@@ -208,3 +208,5 @@ python -m compileall -q src scripts
 - 置信度门控平均 SI-SNR 14.905649 dB，最差原始气导 delta 改善到 -2.362983 dB，保留为可选项。
 - AEC、AEC+CNN、流式 AEC、流式、鲁棒性、训练和 compileall 验证均通过。ONNX 波形相对 L2 约 1.6e-7。
 - 旧版模型和指标备份在 `outputs_backup/20261217-150256`。
+- GitHub `main` 已推送，提交 `7162edfad129d191d33644c2c13994b40a7e3c57`。
+- Hugging Face 已同步 13 个文件，提交 `47b7ac3e38359f8ff1266a51ae2f4e526ceaacf2`；从 HF 下载后的 ONNX 推理和流式 CLI 冒烟测试通过。
