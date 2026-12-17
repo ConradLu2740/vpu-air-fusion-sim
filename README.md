@@ -1,4 +1,6 @@
-# AirBone Fusion
+# WAVEN
+
+**Weighted Air-VPU Enhancement Network**
 
 A Python research prototype for reducing call noise by fusing an air microphone with a VPU bone-conduction vibration sensor.
 
@@ -38,10 +40,10 @@ python -m pip install -e '.[audio,onnx]'
 Download the 100 ms PyTorch checkpoint or ONNX mask estimator from Hugging Face:
 
 ```bash
-hf download conradlu/airbone-fusion neural_fusion_100ms.pt --local-dir models
-hf download conradlu/airbone-fusion deep_filter_lite.onnx --local-dir models
-hf download conradlu/airbone-fusion air_only.onnx --local-dir models
-hf download conradlu/airbone-fusion gate.onnx --local-dir models
+hf download conradlu/waven-vpu-airmic neural_fusion_100ms.pt --local-dir models
+hf download conradlu/waven-vpu-airmic deep_filter_lite.onnx --local-dir models
+hf download conradlu/waven-vpu-airmic air_only.onnx --local-dir models
+hf download conradlu/waven-vpu-airmic gate.onnx --local-dir models
 ```
 
 Run waveform inference with aligned 16 kHz mono `air` and `vpu` arrays:
